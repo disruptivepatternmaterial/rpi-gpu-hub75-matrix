@@ -9,7 +9,6 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <math.h>
-#include <ctype.h>
 #include <sys/mman.h>
 #include <sys/param.h>
 #include <netinet/in.h>
@@ -17,7 +16,6 @@
 #include "util.h"
 #include "rpihub75.h"
 #include "pixels.h"
-#include "mymath.h"
 
 
 extern char *optarg;
@@ -44,12 +42,8 @@ void die(const char *format, ...) {
  * @return void 
  */
 void debug(const char *format, ...) {
-    if (CONSOLE_DEBUG) {
-        va_list args;
-        va_start(args, format);
-        vfprintf(stderr, format, args);
-        va_end(args);
-    }
+    // Debug output disabled
+    (void)format; // Suppress unused parameter warning
 }
 
 
@@ -162,7 +156,7 @@ void binary32(FILE *fd, const uint32_t number) {
 void binary64(FILE *fd, const uint64_t number) {
     // Print the number in binary format, ensure it only shows 11 bits
     for (int i = 63; i >= 0; i--) {
-        fprintf(fd, "%ld", (number >> i) & 1);
+        fprintf(fd, "%lld", (number >> i) & 1);
     }
 }
 
@@ -193,111 +187,6 @@ int rnd(unsigned char *buffer, const size_t size) {
     return 0;
 }
 
-
-
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-
-/* rnd(void *buf, size_t n) must fill buf with cryptographic random bytes from /dev/urandom */
-
-#ifndef PIN_OE
-#define PIN_OE  (1u << 0)   /* adjust to your actual OE bit mask */
-#endif
-
-/* rotate array in place by rot elements, 0 <= rot < n */
-static void rotate_u32(uint32_t *a, size_t n, size_t rot) {
-    if (!n || !rot) return;
-    rot %= n;
-    size_t m = 0;
-    for (size_t start = 0; m < n; ++start) {
-        uint32_t prev = a[start];
-        size_t i = start;
-        do {
-            size_t next = i + rot;
-            if (next >= n) next -= n;
-            uint32_t tmp = a[next];
-            a[next] = prev;
-            prev = tmp;
-            i = next;
-            ++m;
-        } while (i != start);
-    }
-}
-
-/**
- * Create a jitter mask of length jitter_size, where each entry is either 0 or PIN_OE.
- * We choose exactly K entries to be the "rare" state and distribute them nearly evenly.
- * This reduces long runs and visible flicker at low brightness.
- *
- * brightness: 0..255, higher means brighter, so fewer PIN_OE blanks.
- *
- * Returns malloc()'d array of uint32_t, caller must free().
- */
-uint32_t *create_jitter_mask(const uint16_t jitter_size, const uint8_t brightness) {
-    const size_t n = (size_t)jitter_size;
-    uint32_t *jitter = (uint32_t*)malloc(n * sizeof(uint32_t));
-    if (!jitter) return NULL;
-
-    /* Probability that a given frame is blanked by OE:
-       p_blank = (255 - brightness) / 256.0
-       Choose K = floor(p_blank * n) exactly, to reduce variance and clumping. */
-    const uint32_t blanks_k = ((uint32_t)(255 - brightness) * n) >> 8; /* matches threshold behavior */
-    const uint32_t ons_k    = n - blanks_k;
-
-    /* Decide which state is rare and should be stratified */
-    const int rare_is_blank = (blanks_k <= ons_k);
-
-    const uint32_t rare_value     = rare_is_blank ? PIN_OE : 0u;
-    const uint32_t default_value  = rare_is_blank ? 0u     : PIN_OE; /* flip these two if OE polarity is opposite */
-
-    const uint32_t rare_k = rare_is_blank ? blanks_k : ons_k;
-
-    /* Fast fill with the default state */
-    for (size_t i = 0; i < n; ++i) jitter[i] = default_value;
-
-    if (rare_k == 0) {
-        /* all default, no flicker possible */
-        return jitter;
-    }
-    if (rare_k >= n) {
-        /* all rare, degenerate but valid */
-        for (size_t i = 0; i < n; ++i) jitter[i] = rare_value;
-        return jitter;
-    }
-
-    /* Stratified placement:
-       Partition the sequence into rare_k contiguous spans whose sizes differ by at most 1.
-       In each span, place exactly one rare element at a random offset within the span.
-       This guarantees spacing and avoids long runs. */
-    const size_t base_span = n / rare_k;          /* floor */
-    const size_t extra     = n % rare_k;          /* first 'extra' spans have size base_span+1 */
-
-    size_t cursor = 0;
-    for (uint32_t r = 0; r < rare_k; ++r) {
-        size_t span = base_span + (r < extra ? 1 : 0);
-
-        /* draw one byte for offset, keep inside span */
-        uint8_t rnd_byte = 0;
-        if (span > 1) rnd(&rnd_byte, 1);
-        size_t off = (span > 1) ? (rnd_byte % span) : 0;
-
-        size_t pos = cursor + off;     /* guaranteed pos < n and unique */
-        jitter[pos] = rare_value;
-        cursor += span;
-    }
-
-    /* Optional: rotate by a random offset so multiple rows are out of phase */
-    {
-        uint16_t rot16 = 0;
-        rnd((uint8_t*)&rot16, sizeof(rot16));
-        size_t rot = (size_t)(rot16 % n);
-        rotate_u32(jitter, n, rot);
-    }
-
-    return jitter;
-}
-
 /**
  * @brief  calculate a jitter mask for the OE pin that should randomly toggle the OE pin on/off acording to brightness
  * TODO: look for rows of > 3 bits that are all the same and spread these bits out. this will reduce flicker on the display
@@ -306,7 +195,7 @@ uint32_t *create_jitter_mask(const uint16_t jitter_size, const uint8_t brightnes
  * @param brightness   larger values produce brighter output, max 255
  * @return uint32_t*   a pointer to the jitter mask. caller must release memory
  */
-uint32_t *create_jitter_mask2(const uint16_t jitter_size, const uint8_t brightness) {
+uint32_t *create_jitter_mask(const uint16_t jitter_size, const uint8_t brightness) {
     srand(time(NULL));
     uint32_t *jitter  = (uint32_t*)malloc(jitter_size*sizeof(uint32_t));
     uint8_t *raw_data = (uint8_t*) malloc(jitter_size);
@@ -385,17 +274,16 @@ long calculate_fps(const uint16_t target_fps, const bool show_fps) {
     frame_count++;
 
     // If one second has passed
-    if (current_time_s != last_time_s && last_time_s != 0) {
+    if (current_time_s != last_time_s) {
         // Output FPS
         if (show_fps) {
-            double percent = 100-(double)((double)sleep_time / (double)target_frame_time_us)*100;
-            printf("FPS: %d, micro second sleep per frame: %ld, CPU: %.1f%%\n", frame_count, sleep_time, percent);
+            printf("FPS: %d, micro second sleep per frame: %ld\n", frame_count, sleep_time);
         }
 
         // Reset frame count and update last_time
         frame_count = 0;
+        last_time_s = current_time_s;
     } 
-    last_time_s = current_time_s;
 
     clock_gettime(CLOCK_MONOTONIC, &last_time);
     return sleep_time;
@@ -426,7 +314,7 @@ uint32_t* map_gpio(uint32_t offset, int version) {
     }
 
     if (CONSOLE_DEBUG) {
-        printf("peripheral address: %lx\n", peri);
+        printf("peripheral address: %llx\n", peri);
     }
     asm volatile ("" : : : "memory");  // Prevents optimization
     uint32_t *map = (uint32_t *)mmap(
@@ -450,14 +338,6 @@ uint32_t* map_gpio(uint32_t offset, int version) {
     return map;
 }
 
-// convert normalized float 0.0-1.0 to q8 1-255
-uint8_t math_norm_q8(float x) {
-    if (x <= 0) return 0;
-    if (x >= 1) return 255;
-    return (uint8_t)((x * 253.0f) + 1.0f);
-}
-
-
 
 // Function to get a character without needing Enter
 char getch() {
@@ -471,205 +351,6 @@ char getch() {
     tcsetattr(STDIN_FILENO, TCSANOW, &oldt);  // Restore old attributes
     return ch;
 }
-
-
-/**
- * @brief remove whitespace from string
- * @param s 
- * @return char* 
- */
-char *str_trim_spaces(char *s) {
-    while (*s && isspace((unsigned char)*s)) s++;
-    if (*s == '\0') return s;
-    char *e = s + strlen(s) - 1;
-    while (e > s && isspace((unsigned char)*e)) *e-- = '\0';
-    return s;
-}
-
-
-/**
- * @brief parse a string to a float, return -1 on error
- * @param s the string to parse into a float
- * @param out pointer to the float to parse into
- * @return int 
- */
-int parse_float(const char *s, float *out) {
-    errno = 0;
-    char *end = NULL;
-    double v = strtod(s, &end);
-    if (end == s || errno == ERANGE) return -1;
-    // ignore trailing spaces
-    while (*end && isspace((unsigned char)*end)) end++;
-    if (*end != '\0') return -1;
-    *out = (float)v;
-    return 0;
-}
-
-
-/* Parse optarg like "1:1:1,2:1:3" into dst[0..*out_count-1].
-Missing panels default to 1. Returns 0 on success, -1 on error.
-@param max_out maximum panel type number (can not exceed number of defined panel types)
-*/
-int parse_panel_types(const char *arg,
-                       uint8_t *dst,
-                       size_t max_out,
-                       uint8_t *out_count)
-{
-    if (!arg || !dst || max_out == 0) {
-        return -1;
-    }
-
-    char *buf = strdup(arg);
-    if (!buf) {
-        return -1;
-    }
-
-
-    size_t count = 0;
-    size_t max_type = 0;
-    char *save_outer = NULL;
-    for (char *tok = strtok_r(buf, ",", &save_outer);
-         tok;
-         tok = strtok_r(NULL, ",", &save_outer))
-    {
-        char *panel = str_trim_spaces(tok);
-
-        // split r:g:b
-        int idx = 0;
-        char *save_inner = NULL;
-        for (char *ctok = strtok_r(panel, ":", &save_inner);
-             ctok;
-             ctok = strtok_r(NULL, ":", &save_inner), idx++)
-        {
-            if (count >= MAX_PANELS) {
-                break;
-            }
-            int v;
-            v = atoi(str_trim_spaces(ctok));
-            if (v > max_type) {
-                max_type = v;
-            }
-            dst[count++] = v;
-        }
-
-    }
-
-    // output the maximum panel type number
-    if (out_count) {
-        *out_count = max_type;
-    }
-    return 0;
-}
-
-/* Parse optarg like "1:1:1,1:.79:.89" into dst[0..*out_count-1].
-   Missing channels default to 1.0. Returns 0 on success, -1 on error. */
-int parse_panel_scales(const char *arg,
-                       panel_rgb_scale *dst,
-                       size_t max_out,
-                       int *out_count)
-{
-    if (!arg || !dst || max_out == 0) {
-        return -1;
-    }
-
-    char *buf = strdup(arg);
-    if (!buf) {
-        return -1;
-    }
-
-
-    size_t count = 0;
-    char *save_outer = NULL;
-    for (char *tok = strtok_r(buf, ",", &save_outer);
-         tok && count < max_out;
-         tok = strtok_r(NULL, ",", &save_outer))
-    {
-        char *panel = str_trim_spaces(tok);
-
-        // defaults
-        panel_rgb_scale s = {255, 255, 255};
-
-        // split r:g:b
-        int idx = 0;
-        char *save_inner = NULL;
-        for (char *ctok = strtok_r(panel, ":", &save_inner);
-             ctok && idx < 3;
-             ctok = strtok_r(NULL, ":", &save_inner), idx++)
-        {
-            float v;
-            if (parse_float(str_trim_spaces(ctok), &v) != 0) {
-                free(buf);
-                return -1;
-            }
-            if      (idx == 0) s.red_q8   = math_norm_q8(v);
-            else if (idx == 1) s.green_q8 = math_norm_q8(v);
-            else               s.blue_q8  = math_norm_q8(v);
-        }
-
-        dst[count++] = s;
-    }
-
-    free(buf);
-    if (out_count) {
-        *out_count = count;
-    }
-    return 0;
-}
-
-
-/* Parse optarg like "-12:24:22,-30:-32:45" into dst[0..*out_count-1].
-   Missing channels default to 0. Returns 0 on success, -1 on error. */
-int parse_panel_offsets(const char *arg,
-                       panel_rgb_offset *dst,
-                       size_t max_out,
-                       int *out_count)
-{
-    if (!arg || !dst || max_out == 0) {
-        return -1;
-    }
-
-    char *buf = strdup(arg);
-    if (!buf) {
-        return -1;
-    }
-
-
-    size_t count = 0;
-    char *save_outer = NULL;
-    for (char *tok = strtok_r(buf, ",", &save_outer);
-         tok && count < max_out;
-         tok = strtok_r(NULL, ",", &save_outer))
-    {
-        char *panel = str_trim_spaces(tok);
-
-        // defaults
-        panel_rgb_offset s = {0, 0, 0};
-
-        // split r:g:b
-        int idx = 0;
-        char *save_inner = NULL;
-        for (char *ctok = strtok_r(panel, ":", &save_inner);
-             ctok && idx < 3;
-             ctok = strtok_r(NULL, ":", &save_inner), idx++)
-        {
-            int v = atoi(str_trim_spaces(ctok));
-            if      (idx == 0) s.red_q8   = MAX(-127, MIN(v, 127));
-            else if (idx == 1) s.green_q8 = MAX(-127, MIN(v, 127));
-            else               s.blue_q8  = MAX(-127, MIN(v, 127));
-        }
-
-        dst[count++] = s;
-    }
-
-    free(buf);
-    if (out_count) {
-        *out_count = count;
-    }
-    return 0;
-}
-
-
-
  
 void configure_gpio_4(uint32_t *PERIBase, int version) {
 
@@ -683,7 +364,7 @@ void configure_gpio_4(uint32_t *PERIBase, int version) {
 	// set pin to output mode
 	//PERIBase[sel_reg] &= ~(0b111 << sel_shift);
 	//PERIBase[sel_reg] |= (0b111 << sel_shift);
-	printf("%d output mode enabled\n", pin_num);
+	// Debug output disabled
 
 	/*
 	PERIBase[138] &= ~(1 << (pin_num % 32));
@@ -737,15 +418,13 @@ void configure_gpio(uint32_t *PERIBase, int version) {
         uint32_t *GPIOBase = PERIBase + gpio_off;
         uint32_t *RIOBase = PERIBase + rio_off;
 
+        // GPIO debug output removed
         GPIO[pin_num].ctrl = 5;
-        uint8_t slew_rate = 0x15;
-        if (pin_num == PIN_CLK || pin_num == PIN_LATCH) {
-            slew_rate = 0x01; // slower slew rate for clock and latch
-        }
-        pad[pin_num] = slew_rate;
+        pad[pin_num] = 0x15;
 
         rioSET->OE = 0x01<<pin_num;     // these 2 lines actually set the pin to output mode
         rioSET->Out = 0x01<<pin_num;
+        // GPIO debug output removed
     }
 }
 
@@ -759,35 +438,26 @@ void usage(int argc, char **argv) {
     die(
         "Usage: %s\n"
         "     -s <file>         GPU fragment shader, or mp4 file to render\n"
-        "     -x <width>        total image width         (16-512)\n"
-        "     -y <height>       total image height        (16-512)\n"
-        "     -w <width>        panel width               (16/32/64/128) default 64\n"
-        "     -h <height>       panel height              (16/32/64) default 64\n"
-        "     -o <RGB>          panel pixel order         (RGB, RBG, BGR, BRG, GRB, GBR)\n"
-        "     -f <fps>          target frames per second  (1-255) - omit to auto scale fps to 95%% CPU\n"
+        "     -x <width>        total pixel width         (16-512)\n"
+        "     -y <height>       total pixel height        (16-512)\n"
+        "     -w <width>        panel width               (16/32/64/128)\n"
+        "     -h <height>       panel height              (16/32/64)\n"
+        "     -O <RGB>          panel pixel order         (RGB, RBG, BGR)\n"
+        "     -f <fps>          target frames per second  (1-255)\n"
         "     -p <num ports>    number of ports           (1-3)\n"
         "     -c <num chains>   number of panels chained  (1-16)\n"
         "     -g <gamma>        gamma correction          (1.0-2.8)\n"
-        "     -d <bit depth>    bit depth                 (8-64)\n"
-        "     -b <brightness>   overall brightness level  (1-254)\n"
-        "     -q                enable quantization dithering\n"
-        "     -l <dither>       spatial dithering intensity level (0-10)\n"
+        "     -d <bit depth>    bit depth                 (2-64)\n"
+        "     -b <brightness>   overall brightness level  (0-254)\n"
+        "     -l <dither>       dithering intensity level (0-10)\n"
         "     -m <frames>       motion blur frames        (0-32)\n"
         "     -i <mapper>       image mapper (mirror, flip, mirror_flip)\n"
         "     -t <tone_mapper>  (aces, reinhard, none, saturation, sigmoid, hable)\n"
         "     -j                adjust brightness in pixel BCM, only for Pi3-4\n"
         "     -z                run LED calibration script\n"
         "     -n                display data from UDP server on port %d (untested)\n"
-        "     -v                display current FPS and Panel refresh Hz\n"
-        "     -O <r:g:b,r:g:b>  panel color correction offset ammount, +-128 for each color, comma delimited\n"
-        "                       add or subtract this ammount to each panels rgb channels\n"
-        "     -T <r:g:b,r:g:b>  panel color correction multiple factor, 0.0-1.0 for each color, comma delimited\n"
-        "                       multiply this ammount to each panels rgb channels\n"
-        "     -P <T:T:T,T:T:T>  panel type mapping, each T is a panel type number (0-7).\n"
-        "                       columns are : sepearted, rows are , separated (0:0:0,0:1:1,1:1:1)\n"
-        "     -?                this help\n"
-        "     NOTE: if runing as root, it will automatically use the real-time scheduler which reduces flicker\n"
-        , argv[0], SERVER_PORT);
+        "     -o                display current FPS and Panel refresh Hz\n"
+        "     -?                this help\n", argv[0], SERVER_PORT);
 }
 
 
@@ -843,8 +513,8 @@ scene_info *default_scene(int argc, char **argv) {
     scene->height = IMG_HEIGHT;
     scene->panel_height = PANEL_HEIGHT;
     scene->panel_width = PANEL_WIDTH;
-    scene->num_chains = 0;
-    scene->num_ports = 0;
+    scene->num_chains = 4;
+    scene->num_ports = 1;
     scene->buffer_ptr = 0;
     scene->stride = 3;
     scene->gamma = GAMMA;
@@ -856,26 +526,14 @@ scene_info *default_scene(int argc, char **argv) {
     scene->blue_linear = BLUE_SCALE;
     scene->jitter_brightness = true;
 
-    scene->bit_depth = 64;
+    scene->bit_depth = 32;
     scene->pixel_order = PIXEL_ORDER_RGB;
-    scene->panel_order = PANEL_RGB;
     scene->bcm_mapper = map_byte_image_to_bcm;
     scene->tone_mapper = copy_tone_mapperF;
     scene->brightness = 200;
     scene->motion_blur_frames = 0;
     scene->do_render = TRUE;
     scene->dither = 0.0f;
-    scene->quant_dither = false;
-    scene->panel_types[0] = 0;
-    scene->num_panel_types = 0;
-    scene->frame_index = 0;
-    scene->auto_fps = true;
-
-    /*
-    scene->red_scale   = (float*)malloc(32 * sizeof(float));
-    scene->green_scale = (float*)malloc(32 * sizeof(float));
-    scene->blue_scale  = (float*)malloc(32 * sizeof(float));
-    */
 
     // default to 60 fps
     scene->fps = 60;
@@ -887,9 +545,8 @@ scene_info *default_scene(int argc, char **argv) {
     }
 
     // Parse command-line options
-    int opt = 0;
-    int num_scales = 0;
-    while ((opt = getopt(argc, argv, "O:T:P:o:x:y:w:h:s:f:p:c:g:d:m:b:t:l:i:jzvq?")) != -1) {
+    int opt;
+    while ((opt = getopt(argc, argv, "O:x:y:w:h:s:f:p:c:g:d:m:b:t:l:i:jzo?")) != -1) {
         switch (opt) {
         case 's':
             scene->shader_file = optarg;
@@ -912,15 +569,12 @@ scene_info *default_scene(int argc, char **argv) {
             break;
         case 'f':
             scene->fps = atoi(optarg);
-            scene->auto_fps = false;
             break;
         case 'p':
             scene->num_ports = atoi(optarg);
             break;
         case 'c':
-            uint8_t t = (uint8_t)atoi(optarg);
-            printf("set chains to %d\n", t);
-            scene->num_chains = t;
+            scene->num_chains = atoi(optarg);
             break;
         case 'g':
             scene->gamma = atof(optarg);
@@ -936,36 +590,14 @@ scene_info *default_scene(int argc, char **argv) {
             break;
         case 'l':
             scene->dither = atof(optarg);
-            scene->dither = clampf(scene->dither, 0.0f, 10.0f);
-            break;
-        case 'q':
-            scene->quant_dither = true;
-            break;
+            scene->dither = MIN(MAX(scene->dither, 0.0f), 10.0f);
         case 'j':
             scene->jitter_brightness = false;
-            break;
-        case 'T':
-            if (parse_panel_scales(optarg, scene->panel_scale, MAX_PANEL_TYPES, &num_scales) != 0) {
-                fprintf(stderr, "invalid -T format: %s\n", optarg);
-                exit(1);
-            }
-            break;
-        case 'O':
-            if (parse_panel_offsets(optarg, scene->panel_offset, MAX_PANEL_TYPES, &num_scales) != 0) {
-                fprintf(stderr, "invalid -O format: %s\n", optarg);
-                exit(1);
-            }
-            break;
-        case 'P':
-            if (parse_panel_types(optarg, scene->panel_types, MAX_PANEL_TYPES, &scene->num_panel_types) != 0) {
-                fprintf(stderr, "invalid -T format: %s\n", optarg);
-                exit(1);
-            }
             break;
         case 'z':
             scene->gamma = -99.0f;
             break;
-        case 'v':
+        case 'o':
             scene->show_fps = TRUE;
             break;
         case 't':
@@ -1020,61 +652,23 @@ scene_info *default_scene(int argc, char **argv) {
                 die("Unknown image mapper: %s, must be one of (u, mirror, flip, mirror_flip)\n", optarg);
             }
             break;
-        case 'o':
+        case 'O':
             if (strcasecmp(optarg, "RGB") == 0) {
-                scene->panel_order = PANEL_RGB;  
+                scene->pixel_order = PIXEL_ORDER_RGB;
             }
             else if (strcasecmp(optarg, "RBG") == 0) {
-                scene->panel_order = PANEL_RBG;  
+                scene->pixel_order = PIXEL_ORDER_RBG;
             }
             else if (strcasecmp(optarg, "BGR") == 0) {
-                scene->panel_order = PANEL_BGR;  
-            }
-            else if (strcasecmp(optarg, "BRG") == 0) {
-                scene->panel_order = PANEL_BRG;  
-            }
-            else if (strcasecmp(optarg, "GRB") == 0) {
-                scene->panel_order = PANEL_GRB;  
-            }
-            else if (strcasecmp(optarg, "GBR") == 0) {
-                scene->panel_order = PANEL_GBR;  
-            }
-            else {
-                die("Unknown panel pixel order: %s, must be one of (RGB, RBG, BGR, BRG, GRB, GBR)\n", optarg);
+                scene->pixel_order = PIXEL_ORDER_BGR;
+            } else {
+                die("Unknown panel pixel order: %s, must be one of (RGB, RBG, BGR)\n", optarg);
             }
             break;
 
         default:
             usage(argc, argv);
         }
-    }
-    if (opt == 0) {
-        usage(argc, argv);
-    }
-
-    if (scene->num_chains == 0) {
-        int calcualted_chains = ceil(scene->width / scene->panel_width);
-        printf("calculated: %d chains\n", calcualted_chains);
-        scene->num_chains = MAX(scene->num_chains, calcualted_chains);
-    }
-
-    if (scene->num_ports == 0) {
-        int calcualted_ports = MIN(3, ceil(scene->width / scene->panel_width));
-        printf("calculated: %d ports\n", calcualted_ports);
-        scene->num_ports = MAX(scene->num_ports, calcualted_ports);
-    }
-
-
-
-    if (num_scales != 0 && num_scales != scene->num_panel_types) {
-        fprintf(stderr, "-T does not match -P !!\n\n");
-        fprintf(stderr, "each R:G:B comma 'pair' passed to -T represents a single panel type scaling for RGB planes\n");
-        fprintf(stderr, "each output port has it's panel type defined in -P\n");
-        fprintf(stderr, "seperate panel types for each port with a colon, separate ports with a comma\n\n");
-        fprintf(stderr, "to define 2 output ports of 3 panels each with the second row scaled to 80%% brightness, type:\n");
-        fprintf(stderr, "  define 2 panel 'types': -T 1:1:1,.8:.8:.8\n");
-        fprintf(stderr, "  map the 6 panels to their 'types': -P 0:0:0,1:1:1\n\n");
-        exit(1);
     }
 
     // create 
