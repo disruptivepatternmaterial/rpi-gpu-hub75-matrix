@@ -132,8 +132,8 @@ class PythonMatrixControllerPybind11:
             raise ValueError(f"Number of chains must be between 1-16, got {self.num_chains}")
         
         # Validate quality settings
-        if not (0 <= self.brightness <= 254):
-            raise ValueError(f"Brightness must be between 0-254, got {self.brightness}")
+        if not (0 <= self.brightness <= 255):
+            raise ValueError(f"Brightness must be between 0-255, got {self.brightness}")
         if not (1.0 <= self.gamma <= 2.8):
             raise ValueError(f"Gamma must be between 1.0-2.8, got {self.gamma}")
         if not (2 <= self.bit_depth <= 64):
@@ -143,8 +143,14 @@ class PythonMatrixControllerPybind11:
         if not (0 <= self.motion_blur_frames <= 32):
             raise ValueError(f"Motion blur frames must be between 0-32, got {self.motion_blur_frames}")
         
-        # Validate image mapper
-        valid_image_mappers = ["mirror", "flip", "mirror_flip", "u"]
+        # Validate dimensions are multiples of 16 (required by the BCM render path).
+        if self.width % 16 != 0:
+            raise ValueError(f"Width must be a multiple of 16, got {self.width}")
+        if self.height % 16 != 0:
+            raise ValueError(f"Height must be a multiple of 16, got {self.height}")
+
+        # Validate image mapper ("none" is accepted and mapped to "u" passthrough in C).
+        valid_image_mappers = ["mirror", "flip", "mirror_flip", "u", "none"]
         if self.image_mapper not in valid_image_mappers:
             raise ValueError(f"Image mapper must be one of {valid_image_mappers}, got {self.image_mapper}")
         
@@ -211,50 +217,56 @@ class PythonMatrixControllerPybind11:
         """Get the matrix height."""
         return self.controller.get_height()
     
+    def update(self):
+        """Push current pixel buffer to the hardware BCM mapper.
+        Call this after set_pixel() or set_pixels() to display the frame.
+        """
+        self.controller.update()
+
     def is_running(self) -> bool:
         """Check if the matrix is running."""
         return self.controller.is_running()
-    
+
     def __del__(self):
         """Cleanup when object is destroyed."""
         self.stop()
 
 # Test function
 def test_pybind11_controller():
-    """Test the pybind11 controller."""
+    """Test the pybind11 controller (64x32 single panel)."""
     print("Testing Pybind11 Matrix Controller...")
-    
-    controller = PythonMatrixControllerPybind11()
-    
+
+    controller = PythonMatrixControllerPybind11(width=64, height=32)
+
     try:
         if not controller.start():
             print("Failed to start controller")
             return
-        
+
         print("Drawing test pattern...")
-        
+
         # Draw a red square
         for y in range(10, 22):
             for x in range(10, 22):
                 controller.set_pixel(x, y, 255, 0, 0)
-        
+
         # Draw a green square
         for y in range(10, 22):
             for x in range(30, 42):
                 controller.set_pixel(x, y, 0, 255, 0)
-        
+
         # Draw a blue square
         for y in range(10, 22):
             for x in range(50, 62):
                 controller.set_pixel(x, y, 0, 0, 255)
-        
+
+        controller.update()
         print("Test pattern drawn. Check the matrix!")
         print("Press Ctrl+C to stop...")
-        
-        # Keep running
+
         while True:
             time.sleep(1)
-            
+
     except KeyboardInterrupt:
         print("\nStopping test...")
     finally:

@@ -52,7 +52,7 @@ def test_bindings():
         print("✅ Blue pixel set")
         
         # Update display
-        matrix.swap_on_vsync()
+        matrix.update()
         print("✅ Display updated")
         
         # Wait a moment
@@ -69,7 +69,7 @@ def test_bindings():
                 if (x + y) % 4 == 0:
                     matrix.set_pixel(x, y, 255, 255, 255)
         
-        matrix.swap_on_vsync()
+        matrix.update()
         print("✅ Test pattern drawn")
         
         # Wait a moment
@@ -94,7 +94,7 @@ def test_bindings():
             for y in range(32):
                 for x in range(64):
                     matrix.set_pixel(x, y, *color)
-            matrix.swap_on_vsync()
+            matrix.update()
             time.sleep(0.5)
         
         print("✅ Color cycling completed")
